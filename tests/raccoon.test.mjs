@@ -39,6 +39,7 @@ afterEach(() => {
   topDir = null
   _internal.topBalance.clear()
   _internal.claimWaiting.clear()
+  _internal.claimStatus.clear()
   _internal.renewed.clear()
   _internal.renewing.clear()
   _internal.unsaved.clear()
@@ -2801,26 +2802,39 @@ test("auth.refresh handed the spent token of a renewal whose save failed gives t
 // stands in daily_point_claim, the field client 1.3.0 reads to open its
 // claim popup; the claim itself (/points/v2/daily-claim/prepare, then
 // /points/v2/daily-claim with captcha_param) is never asked.
-function raccoon2211Server({ claim, bills, failBillsAfterOpen = false, granted = false }) {
+function raccoon2211Server({ claim, bills, failBillsAfterOpen = false, granted = false, claimMode = "captcha", failSettingInfo = false }) {
   let opened = false
   const calls = { settingInfo: 0, claimAsked: [], all: [] }
-  const refuseClaim = (req) => {
-    calls.claimAsked.push(new URL(req.url).pathname)
-    return Response.json({ code: 0, data: { claim_token: "T", points: 300, status: "claimed", granted_points: 300, available_points: 1 } })
+  const asked = (req) => calls.claimAsked.push(new URL(req.url).pathname)
+  const prepareClaim = (req) => {
+    asked(req)
+    return Response.json({ code: 0, data: { claim_token: "T", points: 300 } })
   }
-  // every request the plugin sends is in calls.all, for what a click sends (none)
+  const claimReply = (req) => {
+    asked(req)
+    if (claimMode === "claimed") {
+      return Response.json({ code: 0, data: { status: "claimed", granted_points: 300, available_points: 1 } })
+    }
+    if (claimMode === "already") return Response.json({ code: 1000204, message: "already claimed" })
+    if (claimMode === "processing") return Response.json({ code: 1000205, message: "processing" })
+    if (claimMode === "failed") return Response.json({ code: 1000206, message: "failed" })
+    if (claimMode === "body") return Response.json({ code: 100000, message: "request_body_error" }, { status: 400 })
+    return Response.json({ code: 1000202, message: "captcha required" })
+  }
+  // every request the plugin sends is in calls.all, for what a click sends
   const counted = (routes) =>
     Object.fromEntries(Object.entries(routes).map(([k, h]) => [k, (req, u) => (calls.all.push(k), h(req, u))]))
   startServer(counted({
     "GET /api/web/office/v3/setting_info": () => {
       opened = true
       calls.settingInfo += 1
+      if (failSettingInfo) return new Response("gateway timeout", { status: 504 })
       return Response.json({ code: 0, message: "success", data: { point_grant_popups: [], daily_point_claim: claim } })
     },
     "POST /api/web/desktop/v1/login/points/grant": () =>
       Response.json({ code: 0, data: granted ? { granted: true, popup: { points: 3000 } } : { granted: false } }),
-    "POST /api/web/points/v2/daily-claim/prepare": refuseClaim,
-    "POST /api/web/points/v2/daily-claim": refuseClaim,
+    "POST /api/web/points/v2/daily-claim/prepare": prepareClaim,
+    "POST /api/web/points/v2/daily-claim": claimReply,
     "GET /api/web/points/v2/bills": () => {
       if (opened && failBillsAfterOpen) return new Response("gateway timeout", { status: 504 })
       return Response.json({ code: 0, data: { items: bills() } })
@@ -2835,7 +2849,7 @@ function raccoon2211Server({ claim, bills, failBillsAfterOpen = false, granted =
 
 const claimable = () => ({ enabled: true, status: "claimable", business_date_timestamp: Date.now() })
 
-test("credits waiting to be claimed read captcha, with where to claim them, and are never claimed (plugins #2211)", async () => {
+test("credits waiting are tried without a captcha, then read captcha with where to claim them (plugins #2211)", async () => {
   const today = _internal.beijingTodayKey()
   const yesterday = beijingDayBefore(today)
   const calls = raccoon2211Server({ claim: claimable(), bills: () => [dailyGrant("d-y", yesterday)] })
@@ -2845,10 +2859,14 @@ test("credits waiting to be claimed read captcha, with where to claim them, and 
   expect(r.outcome).toBe("captcha")
   expect(r.message).toContain("待领取")
   expect(r.message).toContain("24:00")
-  expect(r.message).toContain("资源用量 › 积分明细")
+  expect(r.message).toContain("资源用量")
+  expect(r.message).toContain("积分明细")
   expect(r.message).toContain("https://www.xiaohuanxiong.com/work")
   expect(r.message).not.toContain("已签到")
-  expect(calls.claimAsked).toEqual([])
+  expect(calls.claimAsked).toEqual([
+    "/api/web/points/v2/daily-claim/prepare",
+    "/api/web/points/v2/daily-claim",
+  ])
 })
 
 test("credits claimed in Raccoon read done (plugins #2211)", async () => {
@@ -2871,7 +2889,10 @@ test("claimable decides the day when the bills can't be read (plugins #2211)", a
   const r = await hooks.auth.checkin(async () => raccoonAuth1809())
   expect(r.outcome).toBe("captcha")
   expect(r.message).toContain("待领取")
-  expect(calls.claimAsked).toEqual([])
+  expect(calls.claimAsked).toEqual([
+    "/api/web/points/v2/daily-claim/prepare",
+    "/api/web/points/v2/daily-claim",
+  ])
 })
 
 test("the onboarding grant on a day whose credits wait still says where to claim them (plugins #2211)", async () => {
@@ -2880,7 +2901,10 @@ test("the onboarding grant on a day whose credits wait still says where to claim
   const r = await hooks.auth.checkin(async () => ({ ...raccoonAuth1809(), onboardingSettled: false }))
   expect(r).toMatchObject({ outcome: "claimed", credit: 3000 })
   expect(r.message).toContain("待领取")
-  expect(calls.claimAsked).toEqual([])
+  expect(calls.claimAsked).toEqual([
+    "/api/web/points/v2/daily-claim/prepare",
+    "/api/web/points/v2/daily-claim",
+  ])
 })
 
 test("an account whose credits aren't claimed by hand reads the bills as before (plugins #2211)", async () => {
@@ -2914,39 +2938,111 @@ test("dailyClaimOf reads only enabled claims it knows (plugins #2211)", () => {
 // that page in the user's browser; the plugin sends nothing for it.
 const raccoonAuth2290 = () => ({ ...raccoonAuth1809(), accountId: "Raccoon-2290" })
 
-test("credits waiting to be claimed put a button on the card that opens Raccoon's page and sends nothing (plugins #2290)", async () => {
+test("credits waiting show the button before the check-in, and the click tries then falls back to Raccoon's token page (plugins #2290)", async () => {
   const today = _internal.beijingTodayKey()
   const yesterday = beijingDayBefore(today)
   const items = [dailyGrant("d-y", yesterday)]
   const calls = raccoon2211Server({ claim: claimable(), bills: () => items })
   const hooks = await RaccoonAuthPlugin({ client: {}, magpie: { cardActions: true } })
-  // not before the check-in has seen them wait
-  expect((await hooks.auth.usage(async () => raccoonAuth2290())).actions).toBeUndefined()
+  // usage reads setting_info, so the button shows before the check-in
+  expect((await hooks.auth.usage(async () => raccoonAuth2290())).actions).toEqual([_internal.CLAIM_ACTION])
   expect((await hooks.auth.checkin(async () => raccoonAuth2290())).outcome).toBe("captcha")
   const u = await hooks.auth.usage(async () => raccoonAuth2290())
   expect(u.error).toBeUndefined()
   expect(u.actions).toEqual([_internal.CLAIM_ACTION])
   expect(u.actions[0]).toMatchObject({ id: "daily-claim", labels: { zh: "领取每日积分" } })
 
-  // the click: Raccoon's own page, opened in the browser, and no request
-  const sent = calls.all.length
+  // the click: tries the claim, then opens Raccoon's token hand-off page
   const r = await hooks.auth.action(async () => raccoonAuth2290(), {}, { id: "daily-claim" })
-  expect(r.url).toBe("https://www.xiaohuanxiong.com/work")
-  expect(r.messages.zh).toContain("领取积分")
-  expect(r.message).toContain("browser")
-  expect(calls.all.length).toBe(sent)
-  expect(calls.claimAsked).toEqual([])
+  const tokenUrl = new URL(r.url)
+  expect(tokenUrl.pathname).toBe("/work/auth/token")
+  expect(tokenUrl.searchParams.get("raccoon_token")).toBeTruthy()
+  expect(tokenUrl.searchParams.get("redirect")).toBe("/home")
+  expect(tokenUrl.searchParams.get("raccoon_refresh_token")).toBeNull()
+  expect(r.messages.zh).toContain("资源用量")
+  expect(r.message).toContain("claim page")
+  expect(calls.claimAsked).toEqual([
+    "/api/web/points/v2/daily-claim/prepare",
+    "/api/web/points/v2/daily-claim",
+    "/api/web/points/v2/daily-claim/prepare",
+    "/api/web/points/v2/daily-claim",
+  ])
   await expect(hooks.auth.action(async () => raccoonAuth2290(), {}, { id: "claim-it" })).rejects.toThrow("no action")
 
   // a restarted host still shows it: magpie asks a captcha's check-in no more that day
   _internal.claimWaiting.clear()
+  _internal.claimStatus.clear()
   expect((await hooks.auth.usage(async () => raccoonAuth2290())).actions).toEqual([_internal.CLAIM_ACTION])
 
   // claimed in Raccoon: the day's grant is in the bills, and the button goes
   items.unshift(dailyGrant("d-t", today))
   expect((await hooks.auth.usage(async () => raccoonAuth2290())).actions).toBeUndefined()
   _internal.claimWaiting.clear()
+  _internal.claimStatus.clear()
   expect((await hooks.auth.usage(async () => raccoonAuth2290())).actions).toBeUndefined()
+  expect(calls.claimAsked).toHaveLength(4)
+})
+
+test("checkin claims the day's credits when the vendor answers without a captcha", async () => {
+  const calls = raccoon2211Server({ claim: claimable(), bills: () => [], claimMode: "claimed" })
+  const hooks = await RaccoonAuthPlugin({ client: {} })
+  const r = await hooks.auth.checkin(async () => raccoonAuth1809())
+  expect(r).toMatchObject({ outcome: "claimed", credit: 300 })
+  expect(r.message).not.toContain("待领取")
+  expect(calls.claimAsked).toEqual([
+    "/api/web/points/v2/daily-claim/prepare",
+    "/api/web/points/v2/daily-claim",
+  ])
+})
+
+test("the card's claim action reads a claim without a captcha as done", async () => {
+  const calls = raccoon2211Server({ claim: claimable(), bills: () => [], claimMode: "claimed" })
+  const hooks = await RaccoonAuthPlugin({ client: {}, magpie: { cardActions: true } })
+  const r = await hooks.auth.action(async () => raccoonAuth2290(), {}, { id: "daily-claim" })
+  expect(r.url).toBeUndefined()
+  expect(r).toEqual({ message: "已领取每日积分 +300", messages: { zh: "已领取每日积分 +300" } })
+  expect(calls.claimAsked).toEqual([
+    "/api/web/points/v2/daily-claim/prepare",
+    "/api/web/points/v2/daily-claim",
+  ])
+})
+
+test("the card's claim action reads already claimed as done", async () => {
+  raccoon2211Server({ claim: claimable(), bills: () => [], claimMode: "already" })
+  const hooks = await RaccoonAuthPlugin({ client: {}, magpie: { cardActions: true } })
+  const r = await hooks.auth.action(async () => raccoonAuth2290(), {}, { id: "daily-claim" })
+  expect(r.url).toBeUndefined()
+  expect(r.message).toBe("今日每日积分已领取")
+})
+
+test("a claim refused for a missing captcha_param falls back to the token page", async () => {
+  const calls = raccoon2211Server({ claim: claimable(), bills: () => [], claimMode: "body" })
+  const hooks = await RaccoonAuthPlugin({ client: {}, magpie: { cardActions: true } })
+  const r = await hooks.auth.action(async () => raccoonAuth2290(), {}, { id: "daily-claim" })
+  expect(new URL(r.url).pathname).toBe("/work/auth/token")
+  expect(calls.claimAsked).toEqual([
+    "/api/web/points/v2/daily-claim/prepare",
+    "/api/web/points/v2/daily-claim",
+  ])
+})
+
+test("the fallback page carries the access token and no refresh token", () => {
+  process.env.RACCOON_MAIN_SITE_URL = "https://www.xiaohuanxiong.com"
+  const url = _internal.authTokenPageUrl({ access: "tok en/+", refresh: "R2" })
+  const u = new URL(url)
+  expect(u.origin).toBe("https://www.xiaohuanxiong.com")
+  expect(u.pathname).toBe("/work/auth/token")
+  expect(u.searchParams.get("raccoon_token")).toBe("tok en/+")
+  expect(u.searchParams.get("redirect")).toBe("/home")
+  expect(u.searchParams.get("raccoon_refresh_token")).toBeNull()
+})
+
+test("usage reads the day's claim once and shows the button (plugins #2290)", async () => {
+  const calls = raccoon2211Server({ claim: claimable(), bills: () => [] })
+  const hooks = await RaccoonAuthPlugin({ client: {}, magpie: { cardActions: true } })
+  expect((await hooks.auth.usage(async () => raccoonAuth2290())).actions).toEqual([_internal.CLAIM_ACTION])
+  expect((await hooks.auth.usage(async () => raccoonAuth2290())).actions).toEqual([_internal.CLAIM_ACTION])
+  expect(calls.settingInfo).toBe(1)
   expect(calls.claimAsked).toEqual([])
 })
 
@@ -2967,10 +3063,12 @@ test("no claim button for a magpie without card buttons, credits claimed, or a d
   expect((await hooks.auth.usage(async () => raccoonAuth2290())).actions).toBeUndefined()
   server.stop(true)
 
-  // yesterday's wait, read back by a restarted host
+  // yesterday's wait, read back by a restarted host; setting_info unreadable,
+  // so the stored day is what the card goes by
   writeFileSync(join(topDir, "raccoon-daily-claim.json"), JSON.stringify({ "Raccoon-2290": yesterday }))
   _internal.claimWaiting.clear()
-  raccoon2211Server({ claim: claimable(), bills: () => [] })
+  _internal.claimStatus.clear()
+  raccoon2211Server({ claim: claimable(), bills: () => [], failSettingInfo: true })
   expect((await hooks.auth.usage(async () => raccoonAuth2290())).actions).toBeUndefined()
 })
 

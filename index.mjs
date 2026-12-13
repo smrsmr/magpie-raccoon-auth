@@ -1085,14 +1085,16 @@ function rewriteSseModel(res, requestedModel, signInHeader) {
 
 // ---- Usage, Check-in & Onboarding -------------------------------------------
 
-async function apiGetJson(path, token, extraHeaders = {}, method = "GET") {
+async function apiGetJson(path, token, extraHeaders = {}, method = "GET", body = undefined) {
   const res = await fetch(`${mainOrigin()}${path}`, {
     method,
     headers: {
       Accept: "application/json",
       Authorization: "Bearer " + stripBearer(token),
+      ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
       ...extraHeaders,
     },
+    body: body === undefined ? undefined : JSON.stringify(body),
     signal: AbortSignal.timeout(20_000),
   })
   const text = await res.text()
@@ -1106,9 +1108,14 @@ async function apiGetJson(path, token, extraHeaders = {}, method = "GET") {
     err.signIn = "expired"
     throw err
   }
-  if (!res.ok) throw new Error(vendorSaid(payload, `HTTP ${res.status}`, text, stripBearer(token)))
+  if (!res.ok) {
+    const err = new Error(vendorSaid(payload, `HTTP ${res.status}`, text, stripBearer(token)))
+    if (typeof payload?.code === "number" && payload.code !== 0) err.code = payload.code
+    throw err
+  }
   if (typeof payload?.code === "number" && payload.code !== 0) {
     const err = new Error(vendorErrorText(payload, `code=${payload.code}`))
+    err.code = payload.code
     if (payload.code === 200001 || payload.code === 200003) {
       err.status = 401
       err.signIn = "expired"
@@ -1331,10 +1338,11 @@ async function queryUsage(token, account = "") {
 
   // a daily_grant created today is the day's credits claimed: the claim
   // button (CLAIM_ACTION) goes, without waiting for the next day's check-in
-  if (claimWaitsToday(account) && Array.isArray(bills?.items)) {
-    const today = beijingTodayKey()
-    if (bills.items.some((x) => String(x?.biz_type ?? "") === "daily_grant" && isCheckinGrantBill(x, today))) setClaimWait(account, "")
-  }
+  const today = beijingTodayKey()
+  const dailyGrantToday =
+    Array.isArray(bills?.items) &&
+    bills.items.some((x) => String(x?.biz_type ?? "") === "daily_grant" && isCheckinGrantBill(x, today))
+  if (dailyGrantToday) setClaimWait(account, "")
 
   // entitlement_info answers 403 too (plugins #520): an unread plan is
   // left unsaid, not read as Free.
@@ -1474,12 +1482,14 @@ async function queryUsage(token, account = "") {
       ...(proEnable && expireAt ? { until: new Date(expireAt).toISOString() } : {}),
       balance: `${avail} credits`,
       windows,
+      ...(dailyGrantToday ? { dailyGrantToday: true } : {}),
     }
   }
   return {
     ...(plan ? { plan } : {}),
     ...(proEnable && expireAt ? { until: new Date(expireAt).toISOString() } : {}),
     windows,
+    ...(dailyGrantToday ? { dailyGrantToday: true } : {}),
   }
 }
 
@@ -1563,36 +1573,36 @@ async function grantBillsToday(token, today) {
 // 资源用量 › 积分明细, before 24:00 Beijing time. The press is
 // POST /api/web/points/v2/daily-claim/prepare, then an Aliyun captcha, then
 // POST /api/web/points/v2/daily-claim with the claim token and the
-// captcha's answer (captcha_param), as client 1.3.0 does it. A claim
-// needs a human to answer that captcha, so the plugin never claims: it
-// says the credits wait, and where.
+// captcha's answer (captcha_param), as client 1.3.0 does it. The plugin
+// first tries the claim without a captcha (claimDailyPoints); when the
+// vendor demands one it stops and says where to answer it, never solving it.
 const DAILY_CLAIM_HINT =
-  "今日每日积分待领取：请在今天 24:00 前到小浣熊客户端或网页版（https://www.xiaohuanxiong.com/work）「资源用量 › 积分明细」点「每日积分领取」，完成验证后到账"
+  "今日每日积分待领取：请在今天 24:00 前打开小浣熊网页版（https://www.xiaohuanxiong.com/work）→ 设置 → 资源用量 → 积分明细，点「每日积分领取」并完成验证"
 
 // CLAIM_PAGE is where the day's credits are claimed: Raccoon's web app,
 // whose sidebar opens the day's claim card on its own while they wait.
 const CLAIM_PAGE = `${SITE}/work`
 
 // CLAIM_ACTION is the card's button while the day's credits wait (plugins
-// #2290): a click opens CLAIM_PAGE in the user's own browser, where
-// Raccoon's page asks prepare, runs its own captcha and claims, under the
-// user's own sign-in there. The plugin sends nothing for it: no prepare, no
-// captcha, no claim.
+// #2290). A click first tries claimDailyPoints with the account's own token;
+// when that is answered (already claimed, processing, or a captcha the
+// vendor demands), it falls back to authTokenPageUrl, Raccoon's own token
+// hand-off page, opened in the user's browser so no sign-in is needed there.
 const CLAIM_ACTION = {
   id: "daily-claim",
   label: "Claim daily credits",
   labels: { zh: "领取每日积分", "zh-TW": "領取每日積分", ja: "デイリーポイントを受け取る", de: "Tagespunkte abholen" },
 }
 
-// CLAIM_OPENED is what the card says after the click.
+// CLAIM_OPENED is what the card says when the fallback page is opened.
 const CLAIM_OPENED = {
   message:
-    "Raccoon's web app is open in your browser. Signed in there as this account, press 「领取积分」 on the daily credits card, or 「每日积分领取」 under 「资源用量 › 积分明细」.",
+    "Raccoon's claim page is open in your browser, signed in as this account. Press 「每日积分领取」 under 「设置 → 资源用量 → 积分明细」 and complete the verification.",
   messages: {
-    zh: "已在浏览器打开小浣熊网页版。确认登录的是这个账号，在每日积分卡片上点「领取积分」，或到「资源用量 › 积分明细」点「每日积分领取」。",
-    "zh-TW": "已在瀏覽器打開小浣熊網頁版。確認登入的是這個帳號，在每日積分卡片上點「领取积分」，或到「资源用量 › 积分明细」點「每日积分领取」。",
-    ja: "ブラウザで小浣熊のウェブ版を開きました。このアカウントでログインしていることを確かめて、デイリーポイントのカードの「领取积分」か、「资源用量 › 积分明细」の「每日积分领取」を押してください。",
-    de: "Raccoons Web-App ist im Browser geöffnet. Dort mit diesem Konto angemeldet, drücke 「领取积分」 auf der Karte der Tagespunkte oder 「每日积分领取」 unter 「资源用量 › 积分明细」.",
+    zh: "已打开小浣熊领取页（已携带登录状态）。进入「设置 → 资源用量 → 积分明细」，点「每日积分领取」并完成验证。",
+    "zh-TW": "已打開小浣熊領取頁（已攜帶登入狀態）。進入「設定 → 資源用量 → 積分明細」，點「每日積分領取」並完成驗證。",
+    ja: "小浣熊の受取ページを開きました（ログイン状態を引き継いでいます）。「設定 → リソース使用量 → ポイント明細」で「每日积分领取」を押し、認証を完了してください。",
+    de: "Raccoons Abholseite ist im Browser geöffnet (mit dieser Anmeldung). Drücke 「每日积分领取」 unter 「Einstellungen → Ressourcennutzung → Punktedetails」 und schließe die Verifizierung ab.",
   },
 }
 
@@ -1654,6 +1664,75 @@ function dailyClaimOf(info) {
   return c.status === "claimable" || c.status === "claimed" ? c.status : ""
 }
 
+// claimStatus caches the day's daily_point_claim by account, so the usage
+// refresh can tell a waiting claim from a claimed one without asking
+// setting_info every time. A check-in reads it fresh.
+const CLAIM_STATUS_TTL_MS = 5 * 60_000
+const claimStatus = new Map()
+
+async function readDailyClaim(token, account, { fresh = false } = {}) {
+  const now = Date.now()
+  const hit = account ? claimStatus.get(account) : null
+  if (!fresh && hit && now - hit.at < CLAIM_STATUS_TTL_MS) return hit.claim
+
+  const info = await apiGetJson("/api/web/office/v3/setting_info", token, {
+    ...desktopHeaders(),
+    "X-Raccoon-Language": "zh",
+  })
+  const claim = dailyClaimOf(info)
+  if (account) claimStatus.set(account, { at: now, claim })
+  return claim
+}
+
+// claimDailyPoints tries the vendor's daily claim without a captcha_param.
+// The web app always sends one, but the desktop client's JWT may be answered
+// without it; when the vendor demands a captcha the error is handed back
+// untouched and the caller falls back to the official page. Nothing here
+// solves, forges or reuses a captcha.
+async function claimDailyPoints(token) {
+  let prep
+  try {
+    prep = await apiGetJson(
+      "/api/web/points/v2/daily-claim/prepare",
+      token,
+      desktopHeaders(),
+      "POST",
+      {},
+    )
+  } catch (e) {
+    return { ok: false, code: Number(e?.code) || 0, status: e?.status, message: e?.message ?? String(e) }
+  }
+  if (!prep?.claim_token) return { ok: false, code: 0, message: "prepare 没有 claim_token" }
+
+  try {
+    const res = await apiGetJson(
+      "/api/web/points/v2/daily-claim",
+      token,
+      desktopHeaders(),
+      "POST",
+      { claim_token: prep.claim_token },
+    )
+    const points = Number(res?.granted_points)
+    if (res?.status === "claimed" && Number.isFinite(points)) {
+      return { ok: true, points: Math.floor(points), available: Number(res.available_points) }
+    }
+    return { ok: false, code: 0, message: "领取结果未确认" }
+  } catch (e) {
+    return { ok: false, code: Number(e?.code) || 0, status: e?.status, message: e?.message ?? String(e) }
+  }
+}
+
+// authTokenPageUrl is Raccoon's own token hand-off page: it writes the
+// raccoon_token cookie and replaces the URL with the work app, so the
+// fallback page opens signed in as this account. Only the access token is
+// carried by default; a refresh token in a URL would outlive the claim page.
+function authTokenPageUrl(a) {
+  const u = new URL("/work/auth/token", mainOrigin())
+  u.searchParams.set("raccoon_token", stripBearer(a?.access))
+  u.searchParams.set("redirect", "/home")
+  return u.toString()
+}
+
 // performCheckIn calls setting_info, which the vendor's clients call on
 // opening and which handed out the day's credits until Raccoon made them
 // claimed by hand (plugins #2211), and claims the desktop onboarding grant
@@ -1680,14 +1759,22 @@ async function performCheckIn(a, save) {
     beforeKeys = new Set((await grantBillsToday(token, today)).map(billKey))
   } catch {}
 
-  const claim = dailyClaimOf(
-    await apiGetJson("/api/web/office/v3/setting_info", token, {
-      ...desktopHeaders(),
-      "X-Raccoon-Language": "zh",
-    }),
-  )
+  const claim = await readDailyClaim(token, usageAccount(a), { fresh: true })
   // the card's claim button (CLAIM_ACTION) shows while they wait
   setClaimWait(usageAccount(a), claim === "claimable" ? today : "")
+
+  // Best effort: the vendor's claim without a captcha_param. A captcha the
+  // vendor demands is never answered here; the button then falls back to
+  // its own page, signed in with the account's token.
+  let claimResult = null
+  if (claim === "claimable") {
+    claimResult = await claimDailyPoints(token)
+    if (claimResult.ok || claimResult.code === 1000204) {
+      setClaimWait(usageAccount(a), "")
+    } else {
+      setClaimWait(usageAccount(a), today)
+    }
+  }
 
   let onboardingPts = 0
   const accountKey = a?.uid || a?.accountId || a?.access
@@ -1709,13 +1796,28 @@ async function performCheckIn(a, save) {
     after = await grantBillsToday(token, today)
   } catch (e) {
     if (e?.status === 401) throw e
-    // the onboarding grant answered for itself; the day's grant is unknown
-    if (onboardingPts > 0) {
+    // the onboarding grant and the claim answered for themselves; the day's
+    // grant in the bills is unknown
+    if (onboardingPts > 0 || claimResult?.ok) {
+      const parts = []
+      let credit = 0
+      if (onboardingPts > 0) {
+        credit += onboardingPts
+        parts.push(`桌面端首次登录奖励 +${onboardingPts}`)
+      }
+      if (claimResult?.ok) {
+        credit += claimResult.points
+        parts.push(`每日积分 +${claimResult.points}`)
+      }
       return {
         outcome: "claimed",
-        credit: onboardingPts,
-        message: `桌面端首次登录奖励 +${onboardingPts}` + (claim === "claimable" ? `；${DAILY_CLAIM_HINT}` : ""),
+        credit,
+        message: parts.join("；") + (claim === "claimable" && !claimResult?.ok ? `；${DAILY_CLAIM_HINT}` : ""),
       }
+    }
+    if (claimResult?.code === 1000204) return { outcome: "done", message: "今日每日积分已领取" }
+    if (claimResult?.code === 1000205) {
+      return { outcome: "inactive", message: "每日积分领取处理中，请稍后刷新", until: new Date(Date.now() + 60_000).toISOString() }
     }
     if (claim === "claimable") return { outcome: "captcha", message: DAILY_CLAIM_HINT }
     if (claim === "claimed") return { outcome: "done", message: "今日每日积分已领取" }
@@ -1747,14 +1849,31 @@ async function performCheckIn(a, save) {
     if (!names.includes("桌面端首次登录奖励")) names.push("桌面端首次登录奖励")
   }
 
+  // The claim answered for itself; add its points only when the income bills
+  // did not already count the day's daily_grant among the new grants.
+  const claimInBills = beforeKeys
+    ? after.some((item) => !beforeKeys.has(billKey(item)) && String(item?.biz_type ?? "") === "daily_grant")
+    : false
+  if (claimResult?.ok && !claimInBills) {
+    newlyGranted += claimResult.points
+    if (!names.includes("每日积分")) names.push("每日积分")
+  }
+
   const totalCredit = newlyGranted
   if (totalCredit > 0) {
     return {
       outcome: "claimed",
       credit: totalCredit,
-      // the onboarding grant came, and the day's credits still wait
-      message: `${names.join(" + ") || "今日积分"} +${totalCredit}` + (claim === "claimable" ? `；${DAILY_CLAIM_HINT}` : ""),
+      // the day's credits still wait only when the claim did not answer
+      message: `${names.join(" + ") || "今日积分"} +${totalCredit}` + (claim === "claimable" && !claimResult?.ok ? `；${DAILY_CLAIM_HINT}` : ""),
     }
+  }
+  if (claimResult?.ok) {
+    return { outcome: "claimed", credit: claimResult.points, message: `每日积分 +${claimResult.points}` }
+  }
+  if (claimResult?.code === 1000204) return { outcome: "done", message: "今日每日积分已领取" }
+  if (claimResult?.code === 1000205) {
+    return { outcome: "inactive", message: "每日积分领取处理中，请稍后刷新", until: new Date(Date.now() + 60_000).toISOString() }
   }
   if (claim === "claimable") return { outcome: "captcha", message: DAILY_CLAIM_HINT }
   if (claim === "claimed") return { outcome: "done", message: "今日每日积分已领取" }
@@ -2277,15 +2396,24 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
               throw e
             }
           }
+          const account = usageAccount(a)
+          const { dailyGrantToday, ...card } = result
+          if (magpie?.cardActions && !dailyGrantToday) {
+            try {
+              const claim = await readDailyClaim(a.access, account)
+              if (claim === "claimable") setClaimWait(account, beijingTodayKey())
+              else if (claim === "claimed") setClaimWait(account, "")
+            } catch {}
+          }
           return {
-            ...result,
+            ...card,
             // The card's name: the phone when the record has one, else what
             // the account is called (an older record has no phone).
             user: a.cardName || a.accountId || a.name || a.uid,
             // while the day's credits wait, a button that opens Raccoon's
             // own claim page (plugins #2290); a magpie that shows card
             // buttons says so, an older one and OpenCode ignore the field
-            ...(magpie?.cardActions && claimWaitsToday(usageAccount(a)) ? { actions: [CLAIM_ACTION] } : {}),
+            ...(magpie?.cardActions && claimWaitsToday(account) ? { actions: [CLAIM_ACTION] } : {}),
             signIn: didRenew ? "renewed" : "kept",
           }
         } catch (e) {
@@ -2295,12 +2423,57 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
           }
         }
       },
-      // the card's button (CLAIM_ACTION), on the user's click alone: it
-      // opens Raccoon's web app in the user's browser, where Raccoon's own
-      // page runs its captcha and claims; nothing is sent from here
+      // The card's button while the day's credits wait: first tries the
+      // vendor's claim with the account's token, then falls back to Raccoon's
+      // own token hand-off page, signed in as this account. A captcha the
+      // vendor demands is never solved here.
       async action(getAuth, provider, { id } = {}) {
         if (id !== CLAIM_ACTION.id) throw new Error(`Raccoon's card has no action ${JSON.stringify(String(id))}`)
-        return { url: CLAIM_PAGE, ...CLAIM_OPENED }
+
+        const auth = await getAuth()
+        if (auth?.type !== "oauth" || !(auth.access || auth.source === "desktop")) {
+          return { url: CLAIM_PAGE, ...CLAIM_OPENED }
+        }
+
+        let a
+        let claim
+        try {
+          a = (await currentAuth(client, auth, false, { getAuth })).a
+          claim = await claimDailyPoints(a.access)
+          if (!claim.ok && claim.status === 401 && a.refresh && a.source !== "desktop") {
+            a = (await currentAuth(client, a, true, { getAuth })).a
+            claim = await claimDailyPoints(a.access)
+          }
+        } catch (e) {
+          if (e?.status === 401 && a?.refresh && a.source !== "desktop") {
+            try {
+              a = (await currentAuth(client, a, true, { getAuth })).a
+              claim = await claimDailyPoints(a.access)
+            } catch (e2) {
+              claim = { ok: false, code: Number(e2?.code) || 0, status: e2?.status, message: e2?.message ?? String(e2) }
+            }
+          } else {
+            claim = { ok: false, code: Number(e?.code) || 0, status: e?.status, message: e?.message ?? String(e) }
+          }
+        }
+
+        if (claim?.ok) {
+          return {
+            message: `已领取每日积分 +${claim.points}`,
+            messages: { zh: `已领取每日积分 +${claim.points}` },
+          }
+        }
+        if (claim?.code === 1000204) {
+          return { message: "今日每日积分已领取", messages: { zh: "今日每日积分已领取" } }
+        }
+        if (claim?.code === 1000205) {
+          return {
+            message: "每日积分领取处理中，请稍后刷新",
+            messages: { zh: "每日积分领取处理中，请稍后刷新" },
+          }
+        }
+
+        return { url: authTokenPageUrl(a ?? auth), ...CLAIM_OPENED }
       },
       async checkin(getAuth) {
         const auth = await getAuth()
@@ -2369,6 +2542,10 @@ export const _internal = {
   billKey,
   dailyClaimOf,
   claimWaiting,
+  claimStatus,
+  readDailyClaim,
+  claimDailyPoints,
+  authTokenPageUrl,
   CLAIM_ACTION,
   CLAIM_PAGE,
   renewToken,
