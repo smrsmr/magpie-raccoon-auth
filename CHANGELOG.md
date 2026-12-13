@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.34 — 2026-12-13
+
+- 补充来源、商标与第三方 SDK 归属说明：新增 `NOTICE`，在 `LICENSE` 保留上游版权并加入本仓库版权，README 增加中英文归属与免责声明。
+- `package.json` 增加 `author`、`homepage`、`bugs`，安装源为 `github:smrsmr/magpie-raccoon-auth`。
+
 ## 0.1.33 — 2026-12-13
 
 - 每日积分改为先尝试自动领取：签到与「领取每日积分」按钮都会调用 `daily-claim/prepare` 和 `daily-claim`（不带 `captcha_param`）；服务端接受时直接到账。

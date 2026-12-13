@@ -1,0 +1,35 @@
+# NOTICE
+
+This repository is an **unofficial** fork/derivative of the Magpie community
+Raccoon plugin. It is not affiliated with, endorsed by, or sponsored by
+SenseTime.
+
+## Upstream project
+
+- Package: `@magpie-community/opencode-raccoon-auth`
+- Source: <https://github.com/magpie-community/plugins> (`packages/raccoon`)
+- npm: <https://www.npmjs.com/package/@magpie-community/opencode-raccoon-auth>
+- License: MIT
+- Copyright (c) 2026 magpie-community contributors
+
+The original MIT license and copyright notice are reproduced in
+[`LICENSE`](LICENSE). This fork keeps that notice and adds its own modifications.
+
+## Trademarks and third-party assets
+
+- “Raccoon”, “商汤小浣熊”, “SenseTime”, and the Raccoon logo are trademarks or
+  registered trademarks of SenseTime Group. They are used here only to identify
+  the provider this plugin integrates with. No trademark license is granted.
+- `icon.png` is the Raccoon product icon. All rights remain with SenseTime.
+- The Aliyun captcha SDK is loaded at runtime from Alibaba's CDN
+  (`o.alicdn.com`, `g.alicdn.com`, `*.captcha-open.aliyuncs.com`). It is **not**
+  bundled with this repository and is subject to Alibaba's terms of service.
+- API endpoints and request/response formats were derived from the vendor's
+  public web client for interoperability. No vendor source code or proprietary
+  assets are included in this repository.
+
+## Your obligations
+
+Use this project only with accounts you are authorized to use, and comply with
+the vendor's terms of service and applicable law. The software is provided
+“as is” under the MIT license, without warranty of any kind.

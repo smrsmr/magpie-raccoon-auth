@@ -140,3 +140,15 @@ The browser flow uses the authorize page's `desktop_callback=loopback` contract,
 The desktop app is signed in to one account at a time and keeps only that account's JWT in `auth.json`. A desktop seat therefore saves the token it was signed in with on its own record and uses it for every request, reading the app only to pick up a newer token for that same account. A seat whose account the app no longer holds is never answered with the app's current token: it keeps using its own until that token is refused, and then asks to be signed in again, rather than being billed to an account it does not name. Adding a seat takes only the account the app holds at that moment.
 
 Note that signing in to a second account in the desktop app **revokes the first account's session on the vendor's side**, so the first seat's token stops being accepted then — its `exp` notwithstanding — and is answered `401 {"code":200003}` by the credits and check-in endpoints, with every refresh endpoint answering 404 for it ([#166](https://github.com/magpie-community/plugins/pull/166), measured on a real pair of accounts). Two desktop seats are therefore one live account plus one seat waiting to be signed in again, never two working seats. For two accounts that both work, sign in twice through the browser method.
+
+## 来源、商标与免责声明 / Attribution & disclaimer
+
+本项目是 Magpie 社区小浣熊插件的**非官方**分支/衍生版本，基于 `@magpie-community/opencode-raccoon-auth`（[magpie-community/plugins](https://github.com/magpie-community/plugins)，`packages/raccoon`，MIT，Copyright (c) 2026 magpie-community contributors）修改而来。原项目的 MIT 许可证与版权声明保留在 [LICENSE](LICENSE) 中，完整归属说明见 [NOTICE](NOTICE)。
+
+This repository is an **unofficial** fork/derivative of the Magpie community Raccoon plugin (`@magpie-community/opencode-raccoon-auth`, [magpie-community/plugins](https://github.com/magpie-community/plugins), `packages/raccoon`, MIT, Copyright (c) 2026 magpie-community contributors). The original MIT license and copyright notice are kept in [LICENSE](LICENSE); see [NOTICE](NOTICE) for the full attribution.
+
+- **非官方 / Unofficial**：与商汤科技（SenseTime）无隶属、赞助或背书关系。Not affiliated with, endorsed by, or sponsored by SenseTime.
+- **商标与图标 / Trademarks**：「商汤小浣熊」「Raccoon」及 `icon.png` 中的标识归商汤科技所有，仅用于在 Magpie/OpenCode 中标识该提供商，不构成商标许可。The Raccoon name and icon belong to SenseTime and are used only to identify the provider; no trademark license is granted.
+- **第三方 SDK / Third-party SDK**：阿里云验证码 SDK 在运行时从 `o.alicdn.com` / `g.alicdn.com` 加载，不随本仓库分发，受阿里云服务条款约束。The Aliyun captcha SDK is loaded at runtime from Alibaba's CDN and is not bundled with this repository.
+- **接口与协议 / Interoperability**：请求/响应格式与接口地址来自公开网页客户端，仅用于互操作；仓库不包含厂商源代码或未授权的专有资源。API endpoints and formats were derived from the public web client for interoperability; no vendor source code or proprietary assets are included.
+- **使用义务 / Your obligations**：请仅使用你有权使用的账号，并遵守厂商服务条款与当地法律。软件按 MIT 许可证「按现状」提供，不附带任何担保。Use only accounts you are authorized to use, and comply with the vendor's terms and applicable law. The software is provided "as is" under the MIT license, without warranty.
