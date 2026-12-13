@@ -31,7 +31,6 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/magpie-community/plugins.git",
-    "directory": "packages/raccoon"
+    "url": "git+https://github.com/smrsmr/magpie-raccoon-auth.git"
   }
 }

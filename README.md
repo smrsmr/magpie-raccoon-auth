@@ -1,5 +1,11 @@
 # @magpie-community/opencode-raccoon-auth
 
+Install from this repository:
+
+```sh
+magpie plugin add github:smrsmr/magpie-raccoon-auth
+```
+
 OpenCode & Magpie provider plugin for **SenseTime Raccoon (商汤小浣熊, `xiaohuanxiong.com`)**.
 
 ## Features
