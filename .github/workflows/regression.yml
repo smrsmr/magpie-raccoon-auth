@@ -1,0 +1,16 @@
+name: Provider regression tests
+on:
+  push:
+  pull_request:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - run: node --check index.mjs
+      - run: node --check opencode.mjs
+      - run: node --check opencode2.mjs
+      - run: bun test tests

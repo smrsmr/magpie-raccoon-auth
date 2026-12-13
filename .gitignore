@@ -1,0 +1,7 @@
+*.tgz
+publish.bat
+node_modules/
+*.log
+.env
+.DS_Store
+Thumbs.db
